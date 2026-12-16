@@ -13,10 +13,6 @@ const DEFAULT_MAX_SCANNED_OBJECTS = 50_000;
 const DEFAULT_TOP_BUCKETS = 5;
 
 type CountableTable = keyof Database["public"]["Tables"];
-type StorageObjectRow = Pick<
-  Database["storage"]["Tables"]["objects"]["Row"],
-  "bucket_id" | "metadata"
->;
 type StorageBucketRow = Pick<
   Database["storage"]["Tables"]["buckets"]["Row"],
   "id" | "name"
@@ -209,86 +205,55 @@ async function fetchDatabaseSizeBytes(): Promise<number | null> {
   return Math.floor(parsed);
 }
 
-async function fetchStorageUsageSnapshot(maxScannedObjects: number): Promise<StorageUsageSnapshot> {
-  const supabase = getSupabaseAdminClient().schema("storage");
-  const { count, error } = await supabase.from("objects").select("id", {
-    count: "exact",
-    head: true,
-  });
-
-  if (error) {
-    throw new Error(`Failed to read storage.objects count: ${error.message}`);
-  }
-
-  const totalObjects = count ?? 0;
+async function fetchStorageUsageSnapshot(
+  maxScannedObjects: number,
+  buckets: StorageBucketRow[],
+): Promise<StorageUsageSnapshot> {
+  const storage = getSupabaseAdminClient().storage;
   const usageByBucket = new Map<string, BucketAccumulator>();
   let scannedObjects = 0;
-  let from = 0;
-
-  while (from < totalObjects && scannedObjects < maxScannedObjects) {
-    const pageSize = Math.min(STORAGE_PAGE_SIZE, maxScannedObjects - scannedObjects);
-    const to = from + pageSize - 1;
-    const { data, error: pageError } = await supabase
-      .from("objects")
-      .select("bucket_id,metadata")
-      .order("id", { ascending: true })
-      .range(from, to);
-
-    if (pageError) {
-      throw new Error(`Failed to scan storage.objects page: ${pageError.message}`);
-    }
-
-    const rows = (data ?? []) as StorageObjectRow[];
-
-    if (rows.length === 0) {
-      break;
-    }
-
-    for (const row of rows) {
-      const bucketId = row.bucket_id ?? "unknown";
-      const current = usageByBucket.get(bucketId) ?? {
-        objectCount: 0,
-        usedBytes: 0,
-      };
-
-      current.objectCount += 1;
-      current.usedBytes += extractObjectSizeBytes(row.metadata);
-
-      usageByBucket.set(bucketId, current);
-    }
-
-    scannedObjects += rows.length;
-    from += rows.length;
-
-    if (rows.length < pageSize) {
-      break;
-    }
-  }
-
   let totalUsedBytes = 0;
+  let scanTruncated = false;
 
-  for (const value of usageByBucket.values()) {
-    totalUsedBytes += value.usedBytes;
+  // List flat keys so nested user/document folders count without one request per folder.
+  for (const bucket of buckets) {
+    const usage = { objectCount: 0, usedBytes: 0 };
+    usageByBucket.set(bucket.id, usage);
+    let cursor: string | undefined;
+    do {
+      const remaining = maxScannedObjects - scannedObjects;
+      if (remaining <= 0) {
+        scanTruncated = true;
+        break;
+      }
+      const { data, error } = await storage.from(bucket.id).listV2({
+        limit: Math.min(STORAGE_PAGE_SIZE, remaining),
+        with_delimiter: false,
+        cursor,
+      });
+      if (error) throw error;
+      for (const file of data.objects) {
+        const bytes = extractObjectSizeBytes(file.metadata ?? null);
+        usage.objectCount++;
+        usage.usedBytes += bytes;
+        scannedObjects++;
+        totalUsedBytes += bytes;
+      }
+      if (!data.hasNext) break;
+      if (!data.nextCursor || cursor === data.nextCursor || !data.objects.length) {
+        throw new Error("Storage pagination did not advance.");
+      }
+      cursor = data.nextCursor;
+    } while (cursor);
+    if (scanTruncated) break;
   }
-
-  return {
-    totalObjects,
-    scannedObjects,
-    scanTruncated: scannedObjects < totalObjects,
-    totalUsedBytes,
-    usageByBucket,
-  };
+  return { totalObjects: scannedObjects, scannedObjects, scanTruncated, totalUsedBytes, usageByBucket };
 }
 
 async function fetchStorageBuckets(): Promise<StorageBucketRow[]> {
-  const supabase = getSupabaseAdminClient().schema("storage");
-  const { data, error } = await supabase.from("buckets").select("id,name");
-
-  if (error) {
-    throw new Error(`Failed to read storage.buckets: ${error.message}`);
-  }
-
-  return (data ?? []) as StorageBucketRow[];
+  const { data, error } = await getSupabaseAdminClient().storage.listBuckets();
+  if (error) throw error;
+  return data;
 }
 
 function buildTopBuckets(
@@ -369,26 +334,16 @@ export async function GET() {
     };
     let storageAvailable = false;
 
+    let storageBuckets: StorageBucketRow[] = [];
     try {
-      storageSnapshot = await fetchStorageUsageSnapshot(maxScannedObjects);
+      storageBuckets = await fetchStorageBuckets();
+      storageSnapshot = await fetchStorageUsageSnapshot(maxScannedObjects, storageBuckets);
       storageAvailable = true;
     } catch (storageError) {
       notes.push(
         `Storage usage is unavailable: ${extractErrorMessage(
           storageError,
-          "Could not query storage.objects.",
-        )}`,
-      );
-    }
-
-    let storageBuckets: StorageBucketRow[] = [];
-    try {
-      storageBuckets = await fetchStorageBuckets();
-    } catch (bucketError) {
-      notes.push(
-        `Storage bucket metadata is unavailable: ${extractErrorMessage(
-          bucketError,
-          "Could not query storage.buckets.",
+          "Could not list storage files.",
         )}`,
       );
     }
@@ -402,8 +357,9 @@ export async function GET() {
     ]);
 
     let documentBucketIds = [...configuredDocumentBucketIds];
-    if (documentBucketIds.length === 0 && knownBucketIds.has("documents")) {
-      documentBucketIds = ["documents"];
+    if (!documentBucketIds.some(id => knownBucketIds.has(id))) {
+      documentBucketIds = ["documents", "documents-output", "document-attachments"]
+        .filter(id => knownBucketIds.has(id));
     }
 
     const missingDocumentBuckets = documentBucketIds.filter((bucketId) => !knownBucketIds.has(bucketId));
@@ -435,7 +391,7 @@ export async function GET() {
 
     if (storageAvailable && storageSnapshot.scanTruncated) {
       notes.push(
-        `Storage usage scanned ${storageSnapshot.scannedObjects} objects of ${storageSnapshot.totalObjects}. Increase SUPABASE_USAGE_MAX_SCANNED_OBJECTS for full precision.`,
+        `Storage usage scanned ${storageSnapshot.scannedObjects} objects. Totals are partial. Increase SUPABASE_USAGE_MAX_SCANNED_OBJECTS for full precision.`,
       );
     }
 
