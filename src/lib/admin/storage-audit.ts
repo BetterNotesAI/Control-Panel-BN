@@ -48,6 +48,9 @@ export async function audit() {
     const s = stats[key] ??= {files:0,bytes:0};
     s.files++; s.bytes+=bytes;
   };
+  const stored = new Set(attachments.map(file => file.path));
+  const paths = new Set([...docs, ...folders]);
+  stats["input missing paths"] = {files: [...paths].filter(path => !stored.has(path)).length, bytes: 0};
   const candidates = [];
   const seen = new Set<string>();
   for (const file of [...attachments,...pdfs]) {
