@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -134,7 +135,8 @@ export function SupabaseUsageSection() {
         <div>
           <h2 className="text-lg font-semibold text-foreground">Supabase capacity</h2>
           <p className="text-sm text-muted">
-            Storage and database usage against configured plan limits.
+            Storage and database usage against configured plan limits.{" "}
+            <Link href="/dashboard/storage" className="underline">Storage maintenance</Link>
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={() => void fetchUsage()}>
