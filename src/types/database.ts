@@ -1,6 +1,21 @@
+type StorageReference = {
+  Row: {id: string; user_id: string; storage_path: string};
+  Insert: never;
+  Update: {storage_path: string};
+  Relationships: [];
+};
+
 export interface Database {
   public: {
     Tables: {
+      folder_inputs: StorageReference;
+      document_attachments: StorageReference;
+      document_versions: {
+        Row: {id: string; pdf_storage_path: string | null};
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
       ai_usage_events: {
         Row: {
           id: string;

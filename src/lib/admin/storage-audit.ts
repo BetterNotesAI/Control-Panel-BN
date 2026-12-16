@@ -4,11 +4,11 @@ import { getSupabaseAdminClient } from "@/lib/supabase/service-role";
 const inputs = "document-attachments";
 const outputs = "documents-output";
 const day = 86400000;
-async function refs(table: string, field: string) {
+async function refs(table: "folder_inputs" | "document_attachments" | "document_versions" | "documents", field: "storage_path" | "pdf_storage_path" | "id") {
   const values = new Set<string>();
   const db = getSupabaseAdminClient();
   for (let offset = 0; ; offset += 500) {
-    const { data, error } = await db.from(table as "documents")
+    const { data, error } = await db.from(table)
       .select(field === "id" ? "id" : "id," + field).order("id").range(offset, offset + 499);
     if (error || !data) throw new Error("Cannot verify " + table);
     for (const row of data as unknown as Record<string, string | null>[]) {
@@ -28,7 +28,7 @@ async function files(bucket: string) {
     for (const item of data.objects) {
       const meta = item.metadata as unknown as Record<string, unknown> || {};
       items.push({ bucket, path: item.key || item.name, id: item.id, bytes: Number(meta.size),
-        etag: String(meta.eTag || meta.etag || ""), modified: item.updated_at });
+        mime: String(meta.mimetype ?? ""), etag: String(meta.eTag || meta.etag || ""), modified: item.updated_at });
     }
     if (!data.hasNext) break;
     if (!data.nextCursor || cursor === data.nextCursor) throw new Error("Incomplete listing");
@@ -76,5 +76,5 @@ export async function audit() {
     add(kind+" unlinked over 30d",bytes);
     candidates.push(file);
   }
-  return {stats,candidates};
+  return {stats,candidates, linked: attachments.filter(f => docs.has(f.path) || folders.has(f.path))};
 }

@@ -147,6 +147,13 @@ export function SupabaseUsageSection() {
 
       {!isLoading && !error && usage ? (
         <>
+          {(usage.quotas.storage.usagePercent ?? 0) >= 80 && (
+            <p role="alert" className="rounded-lg border border-danger/50 bg-danger/10 p-4 text-sm">
+              Storage is {formatPercentage(usage.quotas.storage.usagePercent ?? 0)} full.
+              {" "}{formatBytes(usage.quotas.storage.remainingBytes ?? 0)} remaining.
+              Review uploads before new files exceed the configured limit.
+            </p>
+          )}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             <Card className="p-4" title="Plan">
               <p className="text-2xl font-semibold text-foreground">{usage.plan.name}</p>

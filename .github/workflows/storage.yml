@@ -1,0 +1,21 @@
+name: BetterNotes storage maintenance
+on:
+  schedule:
+    - cron: '27 4 * * 2'
+  workflow_dispatch:
+permissions:
+  id-token: write
+concurrency: storage-maintenance
+jobs:
+  consolidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Consolidate identical uploads
+        run: |
+          set -euo pipefail
+          endpoint=https://control-panel-bn.vercel.app/api/maintenance/storage
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$endpoint" | jq -er .value)
+          echo "::add-mask::$token"
+          curl -fsS --max-time 310 -X POST -H "Authorization: Bearer $token" "$endpoint" -o /dev/null
