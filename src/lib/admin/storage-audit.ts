@@ -51,6 +51,19 @@ export async function audit() {
   const stored = new Set(attachments.map(file => file.path));
   const paths = new Set([...docs, ...folders]);
   stats["input missing paths"] = {files: [...paths].filter(path => !stored.has(path)).length, bytes: 0};
+  for (const [table,links] of [["document_attachments",docs],["folder_inputs",folders]] as const) {
+    const missing = [...links].filter(path => !stored.has(path));
+    if (!missing.length) continue;
+    const {data,error} = await getSupabaseAdminClient().from(table)
+      .select("user_id,size_bytes,created_at,storage_path").in("storage_path",missing.slice(0,50));
+    if (error) continue;
+    for (const row of data as unknown as {user_id:string;size_bytes:number;created_at:string;storage_path:string}[]) {
+      const match = attachments.some(file=>file.path.startsWith(row.user_id+"/") && file.bytes===Number(row.size_bytes));
+      const age = Date.now()-Date.parse(row.created_at)>30*day ? "over 30d" : "recent";
+      const type = row.storage_path.includes("/attachments/") ? "upload" : row.storage_path.endsWith("/source.pdf") ? "exam" : "other";
+      add([table,"missing",type,age,match?"size match only":"no size match"].join(" "),Number(row.size_bytes)||0);
+    }
+  }
   const candidates = [];
   const seen = new Set<string>();
   for (const file of [...attachments,...pdfs]) {
