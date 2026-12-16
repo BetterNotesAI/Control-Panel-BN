@@ -49,6 +49,10 @@ export async function audit() {
     s.files++; s.bytes+=bytes;
   };
   const stored = new Set(attachments.map(file => file.path));
+  // generate-from-pdf creates paired virtual attachments for source and derived documents.
+  const virtual = [...docs].filter(path => /^pdf-source\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(path));
+  for (const path of virtual) docs.delete(path);
+  stats["virtual PDF sources"] = {files: virtual.length, bytes: 0};
   const paths = new Set([...docs, ...folders]);
   stats["input missing paths"] = {files: [...paths].filter(path => !stored.has(path)).length, bytes: 0};
   for (const [table,links] of [["document_attachments",docs],["folder_inputs",folders]] as const) {
